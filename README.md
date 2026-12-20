@@ -1,47 +1,55 @@
-# Eval AI-агента разбора обращений клиентов
+# Оценка ИИ-агента поддержки
 
-Агент получает текст обращения и возвращает JSON: `category` (payment, delivery, refund, tech_issue, other) и `escalate` (передать человеку).
-Проект: golden set, две версии промпта, метрики, разбор ошибок.
+Агент получает обращение и возвращает JSON с двумя полями. `category` определяет тему (`payment`, `delivery`, `refund`, `tech_issue`, `other`), а `escalate` указывает, нужен ли оператор.
 
-## Структура
+На 160 тестовых обращениях третья версия промпта точнее всего определяет категорию. При этом она выявляет 87,5% обращений, которым нужен оператор. Цель проекта по полноте — 90%.
+
+## Результаты
+
+| Промпт | Верная категория | Полнота передачи | Точность передачи | Некорректный JSON |
+|---|---:|---:|---:|---:|
+| [v1](prompts/prompt_v1.txt) | 75,6% | 95,8% | 31,5% | 0% |
+| [v2](prompts/prompt_v2.txt) | 83,1% | 91,7% | 75,9% | 0% |
+| [v3](prompts/prompt_v3.txt) | 93,1% | 87,5% | 95,5% | 0% |
+
+Полнота показывает, какую долю нужных передач агент обнаружил. Точность показывает, какая доля предложенных передач действительно нужна. В эталоне 24 обращения из 160 требуют оператора. Одно пропущенное обращение меняет полноту примерно на 4,2 процентного пункта.
+
+В [журнале от 19 ноября 2026 года](PROMPT_LOG.md) описаны изменения правил и сравнение соседних версий. Исходные ориентиры проекта — доля верных категорий от 85%, полнота передачи от 90%, точность передачи от 70%, некорректный JSON не более 1%. Ни одна версия не прошла все четыре порога.
+
+## Данные и ограничения
+
+[Эталонная разметка](data/golden.csv) содержит 110 примеров из [Bitext Customer Support](https://huggingface.co/datasets/bitext/Bitext-customer-support-llm-chatbot-training-dataset) и 50 примеров с меткой `llm_draft`. Лицензия Bitext — [CDLA-Sharing-1.0](https://cdla.dev/sharing-1-0/).
+
+Набор включает типичные, редкие, пограничные, шумные и негативные примеры. По результатам на этой выборке нельзя оценить долю передач в реальном потоке. Для проверки на новых данных нужна отдельная выборка.
+
+Правила оценки предполагают ручную проверку эталонной разметки, исключение эталонных примеров из промптов и хранение каждой версии промпта отдельным файлом.
+
+## Повторный запуск
+
+Для знакомства с результатами достаточно [журнала](PROMPT_LOG.md) и [метаданных трёх прогонов](results/). Построчные ответы в репозитории отсутствуют. Для пересчёта метрик на новых ответах понадобятся Python и доступ к OpenRouter. Запросы к модели могут быть платными.
+
+Из корня репозитория подготовьте окружение
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 ```
-data/            golden.csv (эталон), candidates.csv (кандидаты)
-docs/            labeling_guidelines.md, claude_code_prompts.md
-prompts/         prompt_v1.txt, prompt_v2.txt, ...
-src/             make_candidates, run_agent, evaluate, compare, kappa
-results/         выходы прогонов и таблицы ошибок
-PROMPT_LOG.md    журнал версий промптов и метрик
-CLAUDE.md        правила для Claude Code
+
+Задайте `OPENROUTER_API_KEY` в окружении или в локальном файле `.env`. Не добавляйте ключ в Git. Для пробного запуска достаточно трёх обращений
+
+```sh
+python src/run_agent.py --prompt prompts/prompt_v3.txt --limit 3 --name smoke
 ```
 
-## Быстрый старт
-```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env            # вписать OPENROUTER_API_KEY
+Для сравнения v2 и v3 на всём наборе выполните два полных прогона. Имена `local_v2` и `local_v3` сохраняют опубликованные метаданные исходных экспериментов.
 
-python src/make_candidates.py --per-category 10   # data/candidates.csv (~110 строк из Bitext)
-# 1) разметить вручную category и escalate по docs/labeling_guidelines.md
-# 2) добавить ~50 сложных случаев (docs/claude_code_prompts.md, промпт 3), разметить их тоже
-# 3) сохранить итог как data/golden.csv (колонки: id,text,source,category,escalate,type,comment)
-
-python src/run_agent.py --prompt prompts/prompt_v1.txt
-python src/run_agent.py --prompt prompts/prompt_v2.txt
-python src/evaluate.py --results results/prompt_v1__anthropic_claude-sonnet-4.5.csv
-python src/compare.py results/prompt_v1__anthropic_claude-sonnet-4.5.csv results/prompt_v2__anthropic_claude-sonnet-4.5.csv
+```sh
+python src/run_agent.py --prompt prompts/prompt_v2.txt --name local_v2
+python src/run_agent.py --prompt prompts/prompt_v3.txt --name local_v3
+python src/evaluate.py --results results/local_v2.csv
+python src/evaluate.py --results results/local_v3.csv
+python src/compare.py results/local_v2.csv results/local_v3.csv
 ```
-Slug модели проверьте на openrouter.ai/models. Для оценки цены передайте `--price-in/--price-out` ($ за 1M токенов).
 
-## Целевые пороги (гипотеза, уточняйте)
-- Escalation recall >= 0.90 (пропустить мошенничество дороже, чем лишняя эскалация)
-- Escalation precision >= 0.70
-- Category accuracy >= 0.85
-- Invalid JSON <= 1%
-
-## Датасет и лицензия
-Тексты берутся из Bitext Customer Support (Hugging Face: bitext/Bitext-customer-support-llm-chatbot-training-dataset, лицензия CDLA-Sharing-1.0). Он синтетический, поэтому метрики на нём оптимистичнее реальных; именно для этого в golden set добавляются ручные и сложные случаи.
-
-## Правила чистоты оценки
-- Метки в golden.csv ставит человек.
-- Примеры из golden set не попадают в промпты.
-- Версии промптов не перезаписываются.
+[Скрипт оценки](src/evaluate.py) выводит метрики, матрицу ошибок и задержки, сохраняет ошибки для разбора. [Скрипт сравнения](src/compare.py) сопоставляет два прогона. Перед интерпретацией проверьте число примеров и совпадение ID в обоих файлах с эталоном. Результаты повторного запуска могут отличаться от опубликованных.
